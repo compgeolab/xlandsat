@@ -4,6 +4,7 @@
 """
 Main I/O functions for loading the scenes into xarray.
 """
+
 import io
 import pathlib
 import re
@@ -428,7 +429,19 @@ def parse_metadata(text):
         "TEMPERATURE_MULT_BAND_",
         "TEMPERATURE_ADD_BAND_",
     ]
+    group = None
     for item in metadata_raw:
+        if item.startswith("GROUP = "):
+            group = item.split(" = ")[1]
+        elif item.startswith("END_GROUP = "):
+            group = None
+        # Level 2 products also include the source Level 1 coefficients.
+        if (
+            group == "LEVEL1_RADIOMETRIC_RESCALING"
+            and metadata.get("processing_level", "").startswith("L2")
+            and item.startswith(("REFLECTANCE_MULT_BAND_", "REFLECTANCE_ADD_BAND_"))
+        ):
+            continue
         for field in text_data:
             if item.startswith(field) and field.lower() not in metadata:
                 metadata[field.lower()] = item.split(" = ")[-1].replace('"', "")

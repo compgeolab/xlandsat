@@ -4,14 +4,23 @@
 """
 Test the main IO functionality
 """
+
 import pathlib
 import shutil
 import tempfile
+from unittest.mock import Mock
 
+import numpy as np
 import numpy.testing as npt
 import pytest
 
-from .._io import load_scene, save_scene
+from .._io import (
+    load_scene,
+    parse_metadata,
+    read_and_scale_band,
+    save_scene,
+    scaling_parameters,
+)
 from ..datasets import fetch_brumadinho_after
 
 
@@ -150,3 +159,49 @@ def test_load_scene_fail_missing_mtl_file():
         with pytest.raises(ValueError) as error:
             load_scene(duplicate)
         assert "Couldn't find" in str(error)
+
+
+L1_RESCALING = [
+    "GROUP = LEVEL1_RADIOMETRIC_RESCALING",
+    "  REFLECTANCE_MULT_BAND_4 = 2.0000E-05",
+    "  REFLECTANCE_ADD_BAND_4 = -0.100000",
+    "END_GROUP = LEVEL1_RADIOMETRIC_RESCALING",
+]
+L2_REFLECTANCE = [
+    "GROUP = LEVEL2_SURFACE_REFLECTANCE_PARAMETERS",
+    "  REFLECTANCE_MULT_BAND_4 = 2.75e-05",
+    "  REFLECTANCE_ADD_BAND_4 = -0.2",
+    "END_GROUP = LEVEL2_SURFACE_REFLECTANCE_PARAMETERS",
+]
+
+
+@pytest.mark.parametrize(
+    "level, groups, expected",
+    [
+        ("L1TP", L1_RESCALING, 0.1),
+        ("L2SP", L2_REFLECTANCE + L1_RESCALING, 0.075),
+        ("L2SR", L1_RESCALING + L2_REFLECTANCE, 0.075),
+    ],
+)
+def test_reflectance_scaling(level, groups, expected):
+    "Level 2 metadata also contains the source Level 1 scaling parameters."
+    text = [f'PROCESSING_LEVEL = "{level}"'] + groups
+    metadata = parse_metadata(text)
+    assert metadata["mtl_file"] == "\n".join(text)
+    reader = Mock()
+    reader.read_band.return_value = np.array([[0, 10000]], dtype="uint16")
+    coords = {"easting": [0, 30], "northing": [0]}
+    band = read_and_scale_band(
+        "test_B4.TIF", reader, "float32", 4, coords, metadata, None
+    )
+    npt.assert_allclose(band.values, [[np.nan, expected]], atol=1e-7)
+
+
+@pytest.mark.parametrize("missing", ["MULT", "ADD"])
+def test_missing_l2_reflectance(missing):
+    "Missing Level 2 coefficients must not be filled from Level 1."
+    text = ['PROCESSING_LEVEL = "L2SP"']
+    text.extend(line for line in L2_REFLECTANCE if missing not in line)
+    metadata = parse_metadata(text + L1_RESCALING)
+    with pytest.raises(KeyError, match=f"reflectance_{missing.lower()}_band_4"):
+        scaling_parameters(metadata, 4)
